@@ -1404,7 +1404,9 @@ create_result_from_state(cardal_sdp_solver_state_t *state,
     result->low_rank_primal_solution[state->lp_solution_offset + i] = v * v;
   }
   result->low_rank_solution_length = state->length_low_rank_solution;
-  result->psd_factor_length = state->lp_solution_offset;
+  // Without an LP block, its offset need not follow single-GPU rank growth.
+  result->psd_factor_length = state->grid_context ? state->lp_solution_offset :
+      state->length_low_rank_solution - state->lp_dim - state->free_dim;
   result->lp_dim = state->lp_dim;
   result->free_dim = state->free_dim;
   result->lp_solution_offset = state->lp_solution_offset;

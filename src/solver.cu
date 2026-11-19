@@ -3,6 +3,7 @@
  */
 
 #include "preconditioner.h"
+#include "objective_norm.h"
 #include "sdp_op.h"
 #include "sdp_types.h"
 #include "solver.h"
@@ -63,7 +64,13 @@ sdp_result_t *optimize(const compressed_sdp_problem_t *sdp_problem,
 
   clock_t start_time = clock();
 
-  run_alm_outer_loop(state, params, start_time);
+  // Reporting uses original-coordinate, entrywise norms; adaptation retains
+  // the legacy scaling fields. Never derive these norms from MPI partitions.
+  double b_inf = 0.0;
+  for (int i = 0; i < sdp_problem->num_constraints; ++i)
+    b_inf = fmax(b_inf, fabs(sdp_problem->right_hand_side[i]));
+  const double c_inf = cardal_objective_entrywise_inf(sdp_problem);
+  run_alm_outer_loop(state, params, start_time, 1.0 + b_inf, 1.0 + c_inf);
 
   clock_t end_time = clock();
   state->cumulative_time_sec = (double)(end_time - start_time) / CLOCKS_PER_SEC;

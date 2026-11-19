@@ -919,13 +919,15 @@ void print_log_entry(const cardal_sdp_solver_state_t *state,
           ? (double)state->num_inner_iteration / state->cumulative_time_sec
           : 0.0;
 
-  char dres_buf[16];
+  const bool single = state->grid_context == NULL;
+  char dres_buf[32];
   if (state->dual_residual_evaluated)
-    snprintf(dres_buf, sizeof(dres_buf), "%.1e", state->relative_dual_residual);
+    snprintf(dres_buf, sizeof(dres_buf), single ? "%.12e" : "%.1e", state->relative_dual_residual);
   else
-    snprintf(dres_buf, sizeof(dres_buf), " ------");
+    snprintf(dres_buf, sizeof(dres_buf), "%s", single ? "UNVERIFIED" : " ------");
 
-  printf("%5d %6d %5d %.1e | %+8.1e %+8.1e | %.1e %7s %.1e | %4d %.1e %.1e\n",
+  printf(single ? "%5d %6d %5d %.1e | %+8.1e %+8.1e | %.12e %s %.12e | %4d %.1e %.1e\n" :
+         "%5d %6d %5d %.1e | %+8.1e %+8.1e | %.1e %7s %.1e | %4d %.1e %.1e\n",
          state->num_outer_iteration + 1, state->num_inner_iteration,
          inner_this_iter, state->cumulative_time_sec, state->primal_objective,
          state->dual_objective, state->relative_primal_residual, dres_buf,

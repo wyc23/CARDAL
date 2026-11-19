@@ -30,6 +30,7 @@ set(CUDA_LIBS
     CUDA::cublas 
     CUDA::cusparse
     CUDA::curand
+    CUDA::cusolver
 )
 
 set(CORE_LINK_LIBS 

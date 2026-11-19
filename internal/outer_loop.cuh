@@ -79,9 +79,17 @@ static inline double compute_global_q0_norm(cardal_sdp_solver_state_t *state) {
   return sqrt(global_sq);
 }
 
+#ifndef IS_DISTRIBUTED
+#include "report_metrics.cuh"
+#endif
+
 static inline void run_alm_outer_loop(cardal_sdp_solver_state_t *state,
                                       const cardal_parameters_t *params,
-                                      clock_t start_time) {
+                                      clock_t start_time
+#ifndef IS_DISTRIBUTED
+                                      , double report_denom_b, double report_denom_c
+#endif
+                                      ) {
   double denom_b = 1.0 + state->unscaled_right_hand_side_norm;
 
   const double primal_stall_eps = 1e-4;
@@ -145,8 +153,14 @@ static inline void run_alm_outer_loop(cardal_sdp_solver_state_t *state,
       state->gap_stall_count = 0;
       state->last_outer_obj_gap = current_gap;
       state->last_outer_primal_norm = current_primal;
+#ifndef IS_DISTRIBUTED
+      refresh_report_metrics(state, report_denom_b, report_denom_c);
+#endif
       state->cumulative_time_sec =
           (double)(clock() - start_time) / CLOCKS_PER_SEC;
+#ifndef IS_DISTRIBUTED
+      if (state->verbose >= 2) print_log_entry(state, 0);
+#endif
       state->num_outer_iteration++;
       state->termination_reason = check_termination(state, params);
       continue;  // Skip middle loop, dual update, and rho update.
@@ -447,6 +461,9 @@ static inline void run_alm_outer_loop(cardal_sdp_solver_state_t *state,
       state->prev_outer_primal_for_eta = cur_primal;
     }
 
+#ifndef IS_DISTRIBUTED
+    refresh_report_metrics(state, report_denom_b, report_denom_c);
+#endif
     state->cumulative_time_sec =
         (double)(clock() - start_time) / CLOCKS_PER_SEC;
 
