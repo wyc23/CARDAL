@@ -88,8 +88,12 @@ static inline void run_alm_outer_loop(cardal_sdp_solver_state_t *state,
                                       clock_t start_time
 #ifndef IS_DISTRIBUTED
                                       , double report_denom_b, double report_denom_c
+                                      , const compressed_sdp_problem_t *original, const rescale_info_t *scale
 #endif
                                       ) {
+#ifndef IS_DISTRIBUTED
+  cardal_report::Workspace report_workspace;
+#endif
   double denom_b = 1.0 + state->unscaled_right_hand_side_norm;
 
   const double primal_stall_eps = 1e-4;
@@ -154,7 +158,7 @@ static inline void run_alm_outer_loop(cardal_sdp_solver_state_t *state,
       state->last_outer_obj_gap = current_gap;
       state->last_outer_primal_norm = current_primal;
 #ifndef IS_DISTRIBUTED
-      refresh_report_metrics(state, report_denom_b, report_denom_c);
+      refresh_report_metrics(state, report_denom_b, report_denom_c, original, scale, report_workspace);
 #endif
       state->cumulative_time_sec =
           (double)(clock() - start_time) / CLOCKS_PER_SEC;
@@ -462,7 +466,7 @@ static inline void run_alm_outer_loop(cardal_sdp_solver_state_t *state,
     }
 
 #ifndef IS_DISTRIBUTED
-    refresh_report_metrics(state, report_denom_b, report_denom_c);
+    refresh_report_metrics(state, report_denom_b, report_denom_c, original, scale, report_workspace);
 #endif
     state->cumulative_time_sec =
         (double)(clock() - start_time) / CLOCKS_PER_SEC;

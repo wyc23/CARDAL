@@ -3,6 +3,7 @@
 #define CARDAL_REPORT_METRICS_CUH
 #include <cusolverDn.h>
 #include <vector>
+#include "report_primal_gpu.cuh"
 
 // Read-only numerical audit: no eigenvectors, rank updates, or dual repair.
 static __global__ void report_identity(double *a, const double *d, int n) {
@@ -73,7 +74,8 @@ static inline bool report_vector_violation(const double *d,int n,bool free_varia
   for(double x:h) { if(!isfinite(x)) return false; *v=fmax(*v,free_variable?fabs(x):-x); }
   return true;
 }
-static inline void refresh_report_metrics(cardal_sdp_solver_state_t *s, double denom_b, double denom_c) {
+static inline void refresh_report_metrics(cardal_sdp_solver_state_t *s, double denom_b, double denom_c,
+    const compressed_sdp_problem_t *original, const rescale_info_t *scale, cardal_report::Workspace &work) {
   cudaStream_t bs,ss;
   cublasPointerMode_t pm;
   CUDA_CHECK(cudaDeviceSynchronize());
@@ -84,7 +86,14 @@ static inline void refresh_report_metrics(cardal_sdp_solver_state_t *s, double d
   CUSPARSE_CHECK(cusparseSetStream(s->sparse_handle,0));
   CUBLAS_CHECK(cublasSetPointerMode(s->blas_handle,CUBLAS_POINTER_MODE_HOST));
   COMPUTE_PRIMAL_RESIDUAL(s);
-  s->absolute_primal_residual=compute_global_q0_norm(s);
+  if (!work.norm) {
+    work.norm=work.norm_storage.buf<double>(1);
+    CUDA_CHECK(cudaMemset(work.norm,0,sizeof(double)));
+  }
+  CUBLAS_CHECK(cublasSetPointerMode(s->blas_handle,CUBLAS_POINTER_MODE_DEVICE));
+  cardal_report::gpu_norm(work,work.norm,s,original,scale,denom_b);
+  CUDA_CHECK(cudaMemcpy(&s->absolute_primal_residual,work.norm,sizeof(double),cudaMemcpyDeviceToHost));
+  CUBLAS_CHECK(cublasSetPointerMode(s->blas_handle,CUBLAS_POINTER_MODE_HOST));
   s->relative_primal_residual=s->absolute_primal_residual/denom_b;
   // Objective evaluation uses the sparse slack workspace: rebuild S afterwards.
   COMPUTE_OBJECTIVE_GAP(s);
