@@ -166,7 +166,14 @@ static inline int SOLVE_INNER_LBFGS(cardal_sdp_solver_state_t *state,
     } while (0)
 
   int inner;
+#ifndef IS_DISTRIBUTED
+  int cap = state->inner_iterations_limit; // Progressive work allowance for single-GPU ALM only.
+  if (cap > 0 && !state->lp_dim && !state->free_dim && !state->low_rank_data) cap = (int)fmin((double)cap, ceil(sqrt((double)cap)) *
+                               (1.0 + state->num_outer_iteration));
+  for (inner = 0; inner < cap; inner++) {
+#else
   for (inner = 0; inner < state->inner_iterations_limit; inner++) {
+#endif
     if (inner > 0)
       COMPUTE_GRADIENT(state);
 

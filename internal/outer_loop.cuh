@@ -81,20 +81,36 @@ static inline double compute_global_q0_norm(cardal_sdp_solver_state_t *state) {
 
 #ifndef IS_DISTRIBUTED
 #include "report_metrics.cuh"
+#include "certificate_step.cuh"
+#include "factor_normal.cuh"
 #endif
 
+#ifndef IS_DISTRIBUTED
+// With PSD factors and lambda fixed, each private zero-cost slack minimizes
+// an independent scalar quadratic in x=v^2 >= 0. Do not alter lambda or rho.
+static __global__ void sweep_private_slacks(int n,int off,const int*rp,const int*row,const double*val,const double*q,const double*y,double rho,double*v){
+ int j=blockIdx.x*blockDim.x+threadIdx.x;if(j>=n||!(rho>0))return;int k=rp[off+j];
+ if(rp[off+j+1]!=k+1||!val[k])return;int i=row[k];double x=fma(v[j],v[j],-(q[i]+y[i]/rho)/val[k]);
+ if(isfinite(x))v[j]=copysign(sqrt(fmax(0.,x)),v[j]);
+}
+#endif
 static inline void run_alm_outer_loop(cardal_sdp_solver_state_t *state,
                                       const cardal_parameters_t *params,
                                       clock_t start_time
 #ifndef IS_DISTRIBUTED
                                       , double report_denom_b, double report_denom_c
-                                      , const compressed_sdp_problem_t *original, const rescale_info_t *scale
+                                      , const compressed_sdp_problem_t *original, const rescale_info_t *scale, bool private_slacks=false, bool priced_slacks=false
 #endif
                                       ) {
 #ifndef IS_DISTRIBUTED
   cardal_report::Workspace report_workspace;
+  unsigned certificate_eligible=0;double certificate_spent=0;
+  auto normal_start=affine_projection::Clock::now();double next_normal_p=INFINITY;
 #endif
   double denom_b = 1.0 + state->unscaled_right_hand_side_norm;
+#ifndef IS_DISTRIBUTED
+  if (priced_slacks) denom_b = report_denom_b;
+#endif
 
   const double primal_stall_eps = 1e-4;
   const double outer_stall_eps = 5e-2;
@@ -127,6 +143,14 @@ static inline void run_alm_outer_loop(cardal_sdp_solver_state_t *state,
     SYNC_PRIMAL_SOLUTION(state);
 
     COMPUTE_PRIMAL_RESIDUAL(state);
+#ifndef IS_DISTRIBUTED
+    if(private_slacks){
+     auto at=state->constraint_matrix_t;
+     sweep_private_slacks<<<(state->lp_dim+127)/128,128>>>(state->lp_dim,state->lp_start_active_idx,at->row_ptr,at->col_ind,at->val,state->q0,state->dual_solution,state->penalty_coef,state->low_rank_solution+state->lp_solution_offset);
+     CUDA_CHECK(cudaGetLastError());COMPUTE_PRIMAL_RESIDUAL(state);
+     if(!state->num_outer_iteration&&state->verbose)printf("Private slack ALM: exact nonnegative scalar minimization before each outer model.\n");
+    }
+#endif
     COMPUTE_GRADIENT(state);
 
     COMPUTE_OBJECTIVE_GAP(state);
@@ -159,6 +183,7 @@ static inline void run_alm_outer_loop(cardal_sdp_solver_state_t *state,
       state->last_outer_primal_norm = current_primal;
 #ifndef IS_DISTRIBUTED
       refresh_report_metrics(state, report_denom_b, report_denom_c, original, scale, report_workspace);
+      try_certificate_step(state,params,report_denom_b,report_denom_c,original,scale,report_workspace,certificate_eligible,start_time,certificate_spent);
 #endif
       state->cumulative_time_sec =
           (double)(clock() - start_time) / CLOCKS_PER_SEC;
@@ -467,6 +492,8 @@ static inline void run_alm_outer_loop(cardal_sdp_solver_state_t *state,
 
 #ifndef IS_DISTRIBUTED
     refresh_report_metrics(state, report_denom_b, report_denom_c, original, scale, report_workspace);
+    try_certificate_step(state,params,report_denom_b,report_denom_c,original,scale,report_workspace,certificate_eligible,start_time,certificate_spent);
+    try_normal_finish(state,params,report_denom_b,report_denom_c,original,scale,report_workspace,normal_start,next_normal_p);
 #endif
     state->cumulative_time_sec =
         (double)(clock() - start_time) / CLOCKS_PER_SEC;

@@ -501,6 +501,18 @@ static void pock_chambolle_rescaling_sdp(compressed_sdp_problem_t *prob,
         row_total_max = v;
     }
     if (row_total_max > pc_max_diag) {
+#ifndef USE_MPI
+      // Uniformly shrinking every row caps the largest divisor, not the
+      // disparity. Keep the previous row geometry if PC alone creates it.
+      int uniform = 1;
+      double min_pc = row_sum[0];
+      for (int i = 1; i < m; ++i) {
+        uniform &= info->constraint_rescaling[i] == info->constraint_rescaling[0];
+        min_pc = fmin(min_pc, row_sum[i]);
+      }
+      if (uniform && row_total_max > pc_max_diag * min_pc * info->constraint_rescaling[0])
+        goto cleanup_pc;
+#endif
       double s = pc_max_diag / row_total_max;
       for (int i = 0; i < m; i++)
         row_sum[i] *= s;
@@ -601,6 +613,9 @@ static void pock_chambolle_rescaling_sdp(compressed_sdp_problem_t *prob,
   for (int i = 0; i < free_dim; i++)
     info->free_variable_rescaling[i] *= free_sum[i];
 
+#ifndef USE_MPI
+cleanup_pc:
+#endif
   free(row_sum);
   free(R_sum);
   free(lp_sum);
@@ -667,6 +682,30 @@ static void bound_obj_rescaling_sdp(compressed_sdp_problem_t *prob,
   for (int i = 0; i < prob->free_dim; ++i)
     prob->free_objective_vector[i] *= info->objective_vector_rescaling;
 }
+
+#ifndef USE_MPI
+// An equilibration should reduce, not increase, the total spread of nonzero
+// row/column norms of A. Log-variance is invariant under a change of units.
+static double norm_spread(const double *norm2,int n) {
+  int count=0; double mean=0,m2=0;
+  for(int i=0;i<n;++i) if(norm2[i]>0) {
+    double v=.5*log(norm2[i]), delta=v-mean;
+    mean+=delta/++count; m2+=delta*(v-mean);
+  }
+  return count ? m2/count : 0.;
+}
+static double matrix_spread(const sparse_csr_matrix_t *A) {
+  int m=A->num_rows,n=A->num_cols;
+  double *norm2=(double*)calloc((size_t)m+n,sizeof(double));
+  if(!norm2)return NAN;
+  for(int i=0;i<m;++i)for(int k=A->row_ptr[i];k<A->row_ptr[i+1];++k){
+    double a=A->val[k],z=a*a;
+    if(!isfinite(z)||(a!=0&&z==0)){free(norm2);return NAN;}
+    norm2[i]+=z;norm2[m+A->col_ind[k]]+=z;
+  }
+  double v=norm_spread(norm2,m)+norm_spread(norm2+m,n);free(norm2);return v;
+}
+#endif
 
 rescale_info_t *
 rescale_problem(const cardal_parameters_t *params,
@@ -910,6 +949,21 @@ rescale_problem(const cardal_parameters_t *params,
   }
   free(ruiz_only_constraint);
   free(ruiz_only_psd);
+#ifndef USE_MPI
+  // Test the combined default preconditioner only; partial scaling modes keep
+  // their prescribed stages. A sparse PSD-only guard has the complete A.
+  if(params->l_inf_ruiz_iterations>0 && params->has_pock_chambolle_alpha &&
+     params->bound_objective_rescaling && !original_problem->lp_dim &&
+     !original_problem->free_dim && !original_problem->low_rank_data &&
+     original_problem->constraint_matrix) {
+    double raw=matrix_spread(original_problem->constraint_matrix);
+    double scaled=matrix_spread(info->scaled_problem->constraint_matrix);
+    if(isfinite(raw)&&isfinite(scaled)&&scaled>raw+64.*2.220446049250313e-16*(1.+raw)){
+      if(params->verbose>=2)printf("Matrix equilibration increased log-norm variance %.9g -> %.9g; retaining original units.\n",raw,scaled);
+      free_rescale_info(info);return NULL;
+    }
+  }
+#endif
   if (params->bound_objective_rescaling)
     bound_obj_rescaling_sdp(info->scaled_problem, info);
 
